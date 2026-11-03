@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-REPO_URL="https://github.com/heshizhen/progect.1.git"
+REPO_URL="https://github.com/heshizhen/once.soaix.com.git"
 
 if [ ! -d ".git" ]; then
   git init
