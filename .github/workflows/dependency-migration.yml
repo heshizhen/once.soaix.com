@@ -1,0 +1,37 @@
+name: Dependency migration candidate
+on:
+  push:
+    branches: [audit/production-hardening]
+    paths: ['.github/workflows/dependency-migration.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve patched dependencies
+        run: |
+          npm install --package-lock-only --ignore-scripts --save-exact next@16.5.3 react@19 react-dom@19 mysql2@latest postcss@latest
+          npm install --package-lock-only --ignore-scripts --save-dev --save-exact @types/react@19 @types/react-dom@19
+          npm pkg set 'scripts.build=next build --webpack' 'scripts.lint=eslint .'
+          npm audit --omit=dev --audit-level=high
+      - name: Preserve resolved manifests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-candidate
+          path: |
+            package.json
+            package-lock.json
+      - name: Compile candidate
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
