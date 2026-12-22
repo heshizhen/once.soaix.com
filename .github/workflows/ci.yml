@@ -32,6 +32,7 @@ jobs:
       - name: Run typecheck and integration tests
         run: |
           docker compose exec -T once-web npm run typecheck
+          docker compose exec -T once-web node --experimental-strip-types scripts/verify_identity_migration.mjs
           docker compose exec -T once-web npm run verify:security
       - name: Dependency security gate
         run: docker compose exec -T once-web npm audit --omit=dev --audit-level=high
