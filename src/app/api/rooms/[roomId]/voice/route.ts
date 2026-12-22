@@ -8,10 +8,10 @@ import { savePrivateVoiceFile } from "@/lib/storage/voiceStorage";
 
 export async function POST(
   req: NextRequest,
-  context: { params: { roomId: string } }
+  context: { params: Promise<{ roomId: string }> }
 ) {
   try {
-    const { roomId } = context.params;
+    const { roomId } = await context.params;
     const { tokenHash, maskedId } = getHashedIdentityFromRequest(req);
 
     const formData = await req.formData();
