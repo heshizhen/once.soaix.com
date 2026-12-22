@@ -9,3 +9,5 @@ out/
 .DS_Store
 *.pem
 *.key
+
+.mysql-public-key.pem
