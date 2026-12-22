@@ -15,7 +15,7 @@ export async function POST(
     const { tokenHash } = getHashedIdentityFromRequest(req);
 
     const result = await endOrCleanupRoom(roomId, tokenHash, reason);
-    return NextResponse.json(result);
+    return NextResponse.json(result, { status: result.ok ? 200 : 403 });
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "INTERNAL_ERROR" },
