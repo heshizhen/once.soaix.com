@@ -6,10 +6,10 @@ import {
 
 export async function GET(
   req: NextRequest,
-  context: { params: { roomId: string } }
+  context: { params: Promise<{ roomId: string }> }
 ) {
   try {
-    const { roomId } = context.params;
+    const { roomId } = await context.params;
     const { tokenHash, maskedId } = getHashedIdentityFromRequest(req);
     const state = await syncRoomState(roomId, tokenHash, maskedId);
 
