@@ -1,0 +1,15 @@
+.git
+.github
+node_modules
+.next
+out
+.env
+.env.*
+.mysql_data
+.private_storage
+**/*.pem
+**/*.key
+**/id_rsa
+**/id_ed25519
+*.log
+coverage
