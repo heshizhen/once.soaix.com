@@ -28,5 +28,6 @@ services:
       NODE_ENV: production
       MYSQL_URL: mysql://root:${MYSQL_ROOT_PASSWORD}@once-mysql:3306/${MYSQL_DATABASE:-project_once}
       ONCE_IDENTITY_HMAC_SECRET: ${ONCE_IDENTITY_HMAC_SECRET:?请在.env中配置ONCE_IDENTITY_HMAC_SECRET}
+      ONCE_LEGACY_COOKIE_UNTIL: ${ONCE_LEGACY_COOKIE_UNTIL:-}
     volumes:
       - ./.private_storage:/app/.private_storage
