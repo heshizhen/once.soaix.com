@@ -34,6 +34,15 @@ jobs:
           docker compose exec -T once-web npm run typecheck
           docker compose exec -T once-web node --experimental-strip-types scripts/verify_identity_migration.mjs
           docker compose exec -T once-web npm run verify:security
+      - name: Verify historical identity migration against MySQL
+        run: |
+          export ONCE_LEGACY_COOKIE_UNTIL=$(date -u -d '+10 minutes' +%Y-%m-%dT%H:%M:%SZ)
+          docker compose up -d --no-deps --force-recreate once-web
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi
+            sleep 2
+          done
+          docker compose exec -T once-web node scripts/verify_migration_e2e.mjs
       - name: Dependency security gate
         run: docker compose exec -T once-web npm audit --omit=dev --audit-level=high
       - name: Diagnostics on failure
