@@ -912,10 +912,11 @@ export async function endOrCleanupRoom(
   if (isMysqlConfigured()) {
     const pool = getMysqlPool();
     const [roomRows] = await pool.query<RowDataPacket[]>(
-      "SELECT status FROM rooms WHERE id = ? LIMIT 1",
-      [roomId]
+      "SELECT r.status FROM rooms r JOIN identities i ON (i.id = r.user_a_id OR i.id = r.user_b_id) WHERE r.id = ? AND i.token_hash = ? LIMIT 1",
+      [roomId, tokenHash]
     );
-    if (roomRows.length > 0 && roomRows[0].status !== "under_review") {
+    if (!roomRows.length) return { ok: false, status: "forbidden", serverNowIso };
+    if (roomRows[0].status === "active") {
       await pool.query("DELETE FROM messages WHERE room_id = ?", [roomId]);
       const nextStatus = reason === "timeout" ? "expired" : "left";
       const endedReason = reason === "timeout" ? "timeout" : "partner_left";
@@ -930,7 +931,9 @@ export async function endOrCleanupRoom(
 
   const mem = getMemStore();
   const room = mem.rooms.get(roomId);
-  if (room && room.status !== "under_review") {
+  const identity = mem.identities.get(tokenHash);
+  if (!room || !identity || (room.userAId !== identity.id && room.userBId !== identity.id)) return { ok: false, status: "forbidden", serverNowIso };
+  if (room.status === "active") {
     room.status = reason === "timeout" ? "expired" : "left";
     room.endedAtMs = nowMs;
     room.endedReason = reason === "timeout" ? "timeout" : "partner_left";
@@ -946,7 +949,7 @@ export async function reportAndFreezeRoom(
   category: ReportCategory
 ): Promise<{
   ok: boolean;
-  status: "under_review";
+  status: "under_review" | "forbidden";
   retainUntilIso: string;
   serverNowIso: string;
 }> {
@@ -965,7 +968,8 @@ export async function reportAndFreezeRoom(
       "SELECT user_a_id, user_b_id FROM rooms WHERE id = ? LIMIT 1",
       [roomId]
     );
-    if (idRows.length > 0 && roomRows.length > 0) {
+    if (!idRows.length || !roomRows.length || ![String(roomRows[0].user_a_id), String(roomRows[0].user_b_id)].includes(String(idRows[0].id))) return { ok: false, status: "forbidden", retainUntilIso, serverNowIso };
+    {
       const meId = String(idRows[0].id);
       const r = roomRows[0];
       const partnerId =
@@ -1002,6 +1006,8 @@ export async function reportAndFreezeRoom(
 
   const mem = getMemStore();
   const room = mem.rooms.get(roomId);
+  const identity = mem.identities.get(tokenHash);
+  if (!room || !identity || (room.userAId !== identity.id && room.userBId !== identity.id)) return { ok: false, status: "forbidden", retainUntilIso, serverNowIso };
   if (room) {
     room.status = "under_review";
     room.endedAtMs = nowMs;
