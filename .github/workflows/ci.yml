@@ -16,7 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build and start isolated stack
-        run: docker compose up -d --build --wait --wait-timeout 180
+        run: |
+          docker compose up -d --wait --wait-timeout 180 once-mysql
+          docker compose exec -T once-mysql cat /var/lib/mysql/public_key.pem > .mysql-public-key.pem
+          openssl pkey -pubin -in .mysql-public-key.pem -noout
+          chmod 644 .mysql-public-key.pem
+          docker compose up -d --build --wait --wait-timeout 180
       - name: Wait for HTTP readiness
         run: |
           for i in $(seq 1 60); do
