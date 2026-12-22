@@ -1,0 +1,38 @@
+name: Dependency migration candidate
+on:
+  push:
+    branches: [audit/production-hardening]
+    paths: ['.github/workflows/dependency-migration.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dependency-candidate
+          run-id: '51101484901'
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify resolved manifests
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+          npm run typecheck
+          npm run build
+      - name: Export exact manifests for review
+        if: always()
+        run: |
+          for file in package.json package-lock.json; do
+            echo "BEGIN_MANIFEST:$file"
+            base64 -w 120 "$file"
+            echo "END_MANIFEST:$file"
+          done
