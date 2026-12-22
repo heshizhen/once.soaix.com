@@ -7,10 +7,10 @@ import {
 
 export async function POST(
   req: NextRequest,
-  context: { params: { roomId: string } }
+  context: { params: Promise<{ roomId: string }> }
 ) {
   try {
-    const { roomId } = context.params;
+    const { roomId } = await context.params;
     const body = await req.json().catch(() => ({}));
     const category = (body.category || "other") as ReportCategory;
     const { tokenHash } = getHashedIdentityFromRequest(req);
