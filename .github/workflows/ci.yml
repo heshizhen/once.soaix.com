@@ -30,6 +30,9 @@ jobs:
           docker compose exec -T once-web npm run verify:security
       - name: Dependency security gate
         run: docker compose exec -T once-web npm audit --omit=dev --audit-level=high
+      - name: Diagnostics on failure
+        if: failure()
+        run: docker compose logs --tail=100 once-web
       - name: Cleanup disposable stack
         if: always()
         run: docker compose down -v --remove-orphans
