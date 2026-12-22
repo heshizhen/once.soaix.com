@@ -229,11 +229,11 @@ export async function matchOrEnqueue(
           meId,
         ]);
         const [roomRows] = await conn.query<RowDataPacket[]>(
-          "SELECT started_at, expires_at, duration_minutes FROM rooms WHERE id = ?",
+          "SELECT started_at, expires_at, duration_minutes FROM rooms WHERE id = ? AND status = 'active' AND expires_at > NOW(3)",
           [matchedRoomId]
         );
-        await conn.commit();
         if (roomRows.length > 0) {
+          await conn.commit();
           return {
             status: "matched",
             roomId: matchedRoomId,
@@ -342,7 +342,7 @@ export async function matchOrEnqueue(
   if (existingQueue?.matchedRoomId) {
     const r = mem.rooms.get(existingQueue.matchedRoomId);
     mem.matchQueue.delete(me.id);
-    if (r) {
+    if (r && r.status === "active" && r.expiresAtMs > nowMs) {
       return {
         status: "matched",
         roomId: r.id,
