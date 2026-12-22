@@ -6,10 +6,10 @@ import {
 
 export async function POST(
   req: NextRequest,
-  context: { params: { roomId: string } }
+  context: { params: Promise<{ roomId: string }> }
 ) {
   try {
-    const { roomId } = context.params;
+    const { roomId } = await context.params;
     const body = await req.json().catch(() => ({}));
     const msgType = body.type === "voice" ? "voice" : "text";
     const { tokenHash, maskedId } = getHashedIdentityFromRequest(req);
