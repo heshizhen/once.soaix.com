@@ -1,0 +1,39 @@
+name: Restricted SSH probe
+on:
+  push:
+    branches: [audit/production-hardening]
+    paths: ['.github/workflows/ssh-probe.yml']
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify host and restricted command
+        shell: bash
+        env:
+          HOST: ${{ secrets.SSH_HOST }}
+          USER_NAME: ${{ secrets.SSH_USER }}
+          PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          FINGERPRINT: ${{ secrets.SSH_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$dir/key"
+          unset PRIVATE_KEY
+          ssh-keyscan -T 10 -t ed25519 "$HOST" > "$dir/known_hosts" 2>/dev/null
+          actual=$(ssh-keygen -lf "$dir/known_hosts" -E sha256 | awk '{print $2}' | sort -u)
+          test "$actual" = "$FINGERPRINT"
+          opts=(-i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15)
+          result=$(ssh "${opts[@]}" "$USER_NAME@$HOST" probe)
+          test "$result" = SOAIX_ONCE_DEPLOY_READY
+          echo 'Allowed probe passed'
+          set +e
+          result=$(ssh "${opts[@]}" "$USER_NAME@$HOST" whoami 2>&1)
+          status=$?
+          set -e
+          test "$status" -eq 126
+          [[ "$result" == *'Access denied: unauthorized command'* ]]
+          echo 'Unauthorized command correctly rejected'
