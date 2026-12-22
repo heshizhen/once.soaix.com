@@ -1,0 +1,43 @@
+name: Production CI
+on:
+  push:
+    branches: [audit/production-hardening, fix/oracle-deploy, master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MYSQL_ROOT_PASSWORD: ci-only-mysql-password
+      MYSQL_DATABASE: project_once
+      ONCE_IDENTITY_HMAC_SECRET: ci-only-ephemeral-secret-not-for-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start isolated stack
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Wait for HTTP readiness
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Run typecheck and integration tests
+        run: |
+          docker compose exec -T once-web npm run typecheck
+          docker compose exec -T once-web npm run verify:security
+      - name: Dependency security gate
+        run: docker compose exec -T once-web npm audit --omit=dev --audit-level=high
+      - name: Cleanup disposable stack
+        if: always()
+        run: docker compose down -v --remove-orphans
+  arm64:
+    needs: integration
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native ARM64 image without publishing
+        run: docker build --platform linux/arm64 -t once-ci:arm64 .
