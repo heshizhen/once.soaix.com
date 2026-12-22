@@ -10,10 +10,10 @@ import {
 
 export async function GET(
   req: NextRequest,
-  context: { params: { roomId: string; messageId: string } }
+  context: { params: Promise<{ roomId: string; messageId: string }> }
 ) {
   try {
-    const { roomId, messageId } = context.params;
+    const { roomId, messageId } = await context.params;
     const expRaw = req.nextUrl.searchParams.get("exp");
     const sigRaw = req.nextUrl.searchParams.get("sig");
 
