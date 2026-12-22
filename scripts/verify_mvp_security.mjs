@@ -15,18 +15,26 @@ function assert(condition, message) {
   console.log(`✅ [PASS] ${message}`);
 }
 
-function makeSession(name) {
-  const id = Math.random().toString(16).slice(2, 10);
-  const cookie = `once_anon_token=once_test_${name}_${id}; once_anon_mask=once_${name}...${id.slice(0, 4)}`;
-  return { name, cookie };
+async function makeSession(name) {
+  const response = await fetch(BASE_URL + "/");
+  const cookies = response.headers.getSetCookie().map(value => value.split(";")[0]);
+  const token = cookies.find(value => value.startsWith("once_anon_token="));
+  assert(token && token.startsWith("once_anon_token=v1."), "Server issued signed identity for " + name);
+  return { name, cookie: cookies.join("; ") };
 }
 
 async function run() {
   console.log(`🚀 开始执行 PROJECT ONCE 安全与业务闭环验收 (${BASE_URL})...\n`);
 
-  const userA = makeSession("userA");
-  const userB = makeSession("userB");
-  const userC = makeSession("userC");
+  const userA = await makeSession("userA");
+  const userB = await makeSession("userB");
+  const userC = await makeSession("userC");
+
+  const tampered = userA.cookie.replace(/(once_anon_token=v1\.[^.]+\.)[a-f0-9]/, (_, prefix) => prefix + (userA.cookie.split(".")[2][0] === "0" ? "1" : "0"));
+  for (const cookie of [tampered, "once_anon_token=once_" + "a".repeat(32)]) {
+    const denied = await fetch(BASE_URL + "/api/match", { method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" }, body: JSON.stringify({ duration: 10 }) });
+    assert(denied.status === 401, "Invalid or unsigned credential rejected");
+  }
 
   // 1. 验证服务端原子匹配
   const m1 = await fetch(`${BASE_URL}/api/match`, {
@@ -34,7 +42,7 @@ async function run() {
     headers: { "Content-Type": "application/json", Cookie: userA.cookie },
     body: JSON.stringify({ duration: 10 }),
   }).then((r) => r.json());
-  assert(m1.ok && m1.status === "waiting", "User A 入队等待成功");
+  assert(m1.ok && m1.status === "waiting", "User A 入队等待成功: " + JSON.stringify(m1));
 
   const m2 = await fetch(`${BASE_URL}/api/match`, {
     method: "POST",
