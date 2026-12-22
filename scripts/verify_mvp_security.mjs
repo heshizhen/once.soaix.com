@@ -121,7 +121,19 @@ async function run() {
     "篡改 HMAC 签名的语音请求被服务端拦截 (HTTP 403)"
   );
 
-  // 4. 验证离开房间后聊天内容与磁盘语音立即物理销毁
+  // Reject unauthorized state changes before the legitimate participant leaves.
+  for (const action of ["leave", "report"]) {
+    const response = await fetch(`${BASE_URL}/api/rooms/${encodeURIComponent(roomId)}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userC.cookie },
+      body: JSON.stringify({ reason: "self_left", category: "other" }),
+    });
+    assert(response.status === 403, `Non-member ${action} rejected (HTTP 403)`);
+  }
+  const stillReadable = await fetch(`${BASE_URL}${signedVoiceUrl}`, { headers: { Cookie: userB.cookie } });
+  assert(stillReadable.status === 200, "Unauthorized state changes did not dissolve or freeze room");
+
+  // 4. 验证离开房间后旧语音链接失效
   const leaveRes = await fetch(
     `${BASE_URL}/api/rooms/${encodeURIComponent(roomId)}/leave`,
     {
