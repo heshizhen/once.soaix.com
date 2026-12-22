@@ -68,6 +68,8 @@ async function run() {
   );
 
   // 3. 验证私有语音上传与短期 HMAC 签名访问控制
+  // Respect the server's 1200ms per-sender rate limit.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
   const form = new FormData();
   const dummyWebm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01])], {
     type: "audio/webm",
@@ -85,7 +87,7 @@ async function run() {
   ).then((r) => r.json());
   assert(
     voiceUploadRes.ok && voiceUploadRes.message?.voiceUrl,
-    "私有语音二进制上传成功并签发短期 HMAC 签名 URL"
+    "私有语音二进制上传成功并签发短期 HMAC 签名 URL" + (voiceUploadRes.ok ? "" : `: ${voiceUploadRes.error || "unknown error"}`)
   );
 
   const signedVoiceUrl = voiceUploadRes.message.voiceUrl;
@@ -135,7 +137,7 @@ async function run() {
   });
   assert(
     voiceReadAfterLeave.status === 410,
-    "房间结束后原有效语音签名链接立即失效，语音文件已物理删除 (HTTP 410)"
+    "房间结束后原有效语音签名链接立即失效 (HTTP 410)"
   );
 
   // 5. 验证同一对匿名身份（User A 与 User B）永久排除再次匹配
@@ -165,7 +167,7 @@ async function run() {
     "新匿名用户 User C 入队后可正常与等待中的用户完成配对"
   );
 
-  console.log("\n🎉 全部 9 项核心安全与业务闭环测试 100% 通过！MVP 已达到上线标准。");
+  console.log("\n🎉 本脚本覆盖的业务与访问控制断言通过；不代表完整上线验收。");
 }
 
 run().catch((err) => {
