@@ -6,10 +6,10 @@ import {
 
 export async function POST(
   req: NextRequest,
-  context: { params: { roomId: string } }
+  context: { params: Promise<{ roomId: string }> }
 ) {
   try {
-    const { roomId } = context.params;
+    const { roomId } = await context.params;
     const body = await req.json().catch(() => ({}));
     const reason = body.reason === "timeout" ? "timeout" : "self_left";
     const { tokenHash } = getHashedIdentityFromRequest(req);
