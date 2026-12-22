@@ -5,6 +5,7 @@ on:
     paths: ['.github/workflows/dependency-migration.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   candidate:
     runs-on: ubuntu-latest
@@ -13,25 +14,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dependency-candidate
+          run-id: '51101484901'
+          github-token: ${{ github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Resolve patched dependencies
-        run: |
-          npm install --package-lock-only --ignore-scripts --save-exact next@16.5.3 react@19 react-dom@19 mysql2@latest postcss@latest
-          npm install --package-lock-only --ignore-scripts --save-dev --save-exact @types/react@19 @types/react-dom@19
-          npm pkg set 'scripts.build=next build --webpack' 'scripts.lint=eslint .'
-          npm audit --omit=dev --audit-level=high
-      - name: Preserve resolved manifests
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dependency-candidate
-          path: |
-            package.json
-            package-lock.json
-      - name: Compile candidate
+      - name: Verify resolved manifests
         run: |
           npm ci
+          npm audit --omit=dev --audit-level=high
           npm run typecheck
           npm run build
+      - name: Export exact manifests for review
+        if: always()
+        run: |
+          for file in package.json package-lock.json; do
+            echo "BEGIN_MANIFEST:$file"
+            base64 -w 120 "$file"
+            echo "END_MANIFEST:$file"
+          done
