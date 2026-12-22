@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { readFileSync } from "node:fs";
 import mysql, { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { NextRequest } from "next/server";
 import { DurationMinutes, ReportCategory, RoomStatus } from "@/types/once";
@@ -88,6 +89,7 @@ function getMysqlPool(): Pool {
       waitForConnections: true,
       connectionLimit: 10,
       timezone: "Z",
+      ...(process.env.ONCE_MYSQL_PUBLIC_KEY_FILE ? { serverPublicKey: readFileSync(process.env.ONCE_MYSQL_PUBLIC_KEY_FILE, "utf8") } : {}),
     });
   }
   return globalForOnce.__onceMysqlPool;
