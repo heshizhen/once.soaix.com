@@ -8,7 +8,7 @@ import {
 } from "@/lib/storage/voiceStorage";
 
 const ANON_COOKIE_NAME = "once_anon_token";
-const ANON_MASK_COOKIE = "once_anon_mask";
+import { identitySecret, identityMask, verifyIdentity } from "@/lib/identity/credential";
 
 export interface StoredRoom {
   id: string;
@@ -97,12 +97,10 @@ export function getHashedIdentityFromRequest(req: NextRequest): {
   tokenHash: string;
   maskedId: string;
 } {
-  const rawToken =
-    req.cookies.get(ANON_COOKIE_NAME)?.value || "once_fallback_dev";
-  const maskedId =
-    req.cookies.get(ANON_MASK_COOKIE)?.value || "once_dev...0000";
-  const pepper =
-    process.env.ONCE_IDENTITY_HMAC_SECRET || "project-once-default-dev-pepper";
+  const rawToken = verifyIdentity(req.cookies.get(ANON_COOKIE_NAME)?.value || "");
+  if (!rawToken) throw new Error("INVALID_IDENTITY");
+  const maskedId = identityMask(rawToken);
+  const pepper = identitySecret();
 
   const tokenHash = crypto
     .createHmac("sha256", pepper)
