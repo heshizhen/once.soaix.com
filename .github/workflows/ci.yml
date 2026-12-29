@@ -1,0 +1,92 @@
+name: Production CI
+on:
+  push:
+    branches: [audit/production-hardening, fix/oracle-deploy, master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MYSQL_ROOT_PASSWORD: ci-only-mysql-password
+      MYSQL_DATABASE: project_once
+      ONCE_IDENTITY_HMAC_SECRET: ci-only-ephemeral-secret-not-for-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start isolated stack
+        run: |
+          docker compose up -d --wait --wait-timeout 180 once-mysql
+          docker compose exec -T once-mysql cat /var/lib/mysql/public_key.pem > .mysql-public-key.pem
+          openssl pkey -pubin -in .mysql-public-key.pem -noout
+          chmod 644 .mysql-public-key.pem
+          docker compose up -d --build --wait --wait-timeout 180
+      - name: Wait for HTTP readiness
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Run typecheck and integration tests
+        run: |
+          docker compose exec -T once-web npm run typecheck
+          docker compose exec -T once-web node --experimental-strip-types scripts/verify_identity_migration.mjs
+          docker compose exec -T once-web npm run verify:security
+      - name: Verify historical identity migration against MySQL
+        run: |
+          export ONCE_LEGACY_COOKIE_UNTIL=$(date -u -d '+10 minutes' +%Y-%m-%dT%H:%M:%SZ)
+          docker compose up -d --no-deps --force-recreate once-web
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi
+            sleep 2
+          done
+          docker compose exec -T once-web node scripts/verify_migration_e2e.mjs
+      - name: Dependency security gate
+        run: docker compose exec -T once-web npm audit --omit=dev --audit-level=high
+      - name: Diagnostics on failure
+        if: failure()
+        run: docker compose logs --tail=100 once-web
+      - name: Cleanup disposable stack
+        if: always()
+        run: docker compose down -v --remove-orphans
+  arm64:
+    needs: integration
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native ARM64 image without publishing
+        run: docker build --platform linux/arm64 -t once-ci:arm64 .
+
+  deploy:
+    needs: [integration, arm64]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: once-production
+      cancel-in-progress: false
+    environment: production
+    steps:
+      - name: Release verified revision
+        shell: bash
+        env:
+          HOST: ${{ secrets.SSH_HOST }}
+          LOGIN: ${{ secrets.SSH_USER }}
+          KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          FP: ${{ secrets.SSH_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$KEY" > "$dir/key"
+          unset KEY
+          ssh-keyscan -T 10 -t ed25519 "$HOST" > "$dir/hosts"
+          actual=$(ssh-keygen -lf "$dir/hosts" -E sha256 | awk '{print $2}' | sort -u)
+          [[ -n "$actual" && "$actual" == "$FP" ]]
+          ssh -T -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" \
+            -o ConnectTimeout=15 -- "$LOGIN@$HOST" "deploy $GITHUB_SHA"

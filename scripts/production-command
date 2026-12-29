@@ -1,0 +1,69 @@
+#!/bin/bash
+set -euo pipefail
+case ${SSH_ORIGINAL_COMMAND:-} in
+  probe) echo SOAIX_ONCE_DEPLOY_READY; exit 0 ;;
+esac
+if [[ ! ${SSH_ORIGINAL_COMMAND:-} =~ ^deploy\ ([0-9a-f]{40})$ ]]; then
+  echo 'Access denied: unauthorized command' >&2
+  exit 126
+fi
+revision=${BASH_REMATCH[1]}
+# Operator-owned constants. APP_DIR contains the existing production Compose stack.
+source /etc/once-deploy.conf
+cd "$APP_DIR"
+exec 9>"$APP_DIR/.once-deploy.lock"
+flock -w 1800 9
+git fetch --no-tags origin refs/heads/master
+[[ $(git rev-parse FETCH_HEAD) == "$revision" ]] || { echo 'Release superseded'; exit 1; }
+project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' once-web)
+workdir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' once-web)
+[[ -n "$project" && $(realpath "$workdir") == "$(pwd -P)" ]]
+previous=$(docker inspect -f '{{.Image}}' once-web)
+[[ "$previous" =~ ^sha256:[a-f0-9]{64}$ ]]
+tmp=$(mktemp -d)
+rollback=0
+compose=(docker compose --project-directory "$APP_DIR" -p "$project" -f "$APP_DIR/docker-compose.yml" -f "$tmp/image.yml")
+activate() {
+  printf 'services:\n  once-web:\n    image: "%s"\n' "$1" > "$tmp/image.yml"
+  "${compose[@]}" up -d --no-build --pull never --no-deps --force-recreate once-web
+}
+healthy() {
+  local expected=$1
+  for ((i=0; i<30; i++)); do
+    if [[ $(docker inspect -f '{{.Image}}' once-web) == "$expected" ]] &&
+      curl -fsS --max-time 3 http://127.0.0.1:3000/api/stats | jq -e '.ok == true' >/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+finish() {
+  local status=$?
+  trap - EXIT
+  if ((rollback)); then
+    echo 'Release failed. Restoring previous image.' >&2
+    if activate "$backup" && healthy "$previous"; then
+      echo 'Previous release healthy.' >&2
+    else
+      echo 'ROLLBACK FAILED: operator intervention required.' >&2
+    fi
+    status=1
+  fi
+  rm -rf -- "$tmp"
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$tmp/src"
+git archive "$revision" | tar -x -C "$tmp/src"
+candidate="once-release:$revision"
+docker build --platform linux/arm64 -t "$candidate" "$tmp/src"
+target=$(docker image inspect -f '{{.Id}}' "$candidate")
+backup="once-rollback:${previous#sha256:}"
+docker tag "$previous" "$backup"
+rollback=1
+activate "$candidate"
+healthy "$target"
+rollback=0
+echo "Healthy release $revision"
