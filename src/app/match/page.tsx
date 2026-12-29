@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ALLOWED_DURATIONS, DurationMinutes } from "@/types/once";
 import AnimatedNumber from "@/components/AnimatedNumber";
@@ -27,36 +27,47 @@ function MatchQueueContent() {
   const { stats } = useLiveStats();
   const poolWaiting = stats?.matchingByDuration?.[poolDuration];
 
-  // 每 1.5 秒向服务端请求原子匹配（支持本地双开窗口真实配对 + pair_exclusions 排重）
+  const pending = useRef<Promise<void> | null>(null);
+  const stopping = useRef(false);
+  const [cancelState, setCancelState] = useState<"waiting" | "busy" | "failed">("waiting");
+  const [offline, setOffline] = useState(false);
+
   useEffect(() => {
     let active = true;
-
-    const pollMatch = async () => {
+    async function requestMatch() {
       try {
         const res = await fetch("/api/match", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ duration: poolDuration }),
+          signal: AbortSignal.timeout(8000),
         });
         const data = await res.json();
-        if (!active || !data.ok) return;
+        if (!active || stopping.current) return;
+        setOffline(!data.ok);
+        if (!data.ok) return;
         if (data.storageEngine) setStorageEngine(data.storageEngine);
         if (data.status === "matched" && data.roomId) {
+          stopping.current = true;
           router.replace(
             `/chat/${data.roomId}?duration=${data.durationMinutes || poolDuration}`
           );
         }
       } catch {
-        // 忽略单次网络抖动
+        if (active && !stopping.current) setOffline(true);
       }
-    };
-
-    pollMatch();
-    const pollInterval = setInterval(pollMatch, 1500);
-
+    }
+    function poll() {
+      if (stopping.current || pending.current) return;
+      pending.current = requestMatch().finally(() => { pending.current = null; });
+    }
+    // Avoid sending a request during Strict Mode's discarded initial effect.
+    const first = setTimeout(poll, 0);
+    const interval = setInterval(poll, 1500);
     return () => {
       active = false;
-      clearInterval(pollInterval);
+      clearTimeout(first);
+      clearInterval(interval);
     };
   }, [poolDuration, router]);
 
@@ -80,8 +91,18 @@ function MatchQueueContent() {
   };
 
   const handleCancelMatch = async () => {
-    await fetch("/api/match", { method: "DELETE" }).catch(() => {});
-    router.push("/");
+    if (cancelState === "busy") return;
+    stopping.current = true;
+    setCancelState("busy");
+    // Finish the last enqueue first. A late POST could otherwise restore the queue entry.
+    await pending.current;
+    try {
+      const res = await fetch("/api/match", { method: "DELETE", signal: AbortSignal.timeout(8000) });
+      if (!res.ok || !(await res.json()).ok) throw new Error("CANCEL");
+      router.replace("/");
+    } catch {
+      setCancelState("failed");
+    }
   };
 
   const handleSimulatePaired = () => {
@@ -114,10 +135,13 @@ function MatchQueueContent() {
         </div>
 
         <h2 className="text-[22px] font-semibold tracking-tight mb-2">
-          正在寻找此刻同频的陌生人
+          {cancelState !== "waiting" ? "已停止匹配请求" : offline ? "正在尝试重新连接" : "正在寻找此刻同频的陌生人"}
         </h2>
         <p className="text-sm text-once-secondary max-w-xs leading-relaxed mb-5">
-          {poolWaiting != null && poolWaiting > 1
+          {cancelState === "failed" ? "未确认退出队列，请重试。" :
+            cancelState === "busy" ? "正在退出队列…" :
+            offline ? "连接暂时中断，恢复后会继续匹配。" :
+            poolWaiting != null && poolWaiting > 1
             ? `${poolDuration} 分钟池里现在有 ${poolWaiting} 人和你一起在等`
             : "保持页面打开，有人进池就会立刻配对"}
         </p>
@@ -133,19 +157,20 @@ function MatchQueueContent() {
           <span>人在匹配</span>
         </div>
 
-        {showFallbackPrompt && (
+        {showFallbackPrompt && cancelState === "waiting" && (
           <div className="w-full p-4 rounded-2xl bg-once-warn/10 border border-once-warn/30 text-left mb-4">
             <p className="text-sm text-once-primary font-medium mb-1">
               当前 {poolDuration} 分钟池等待较久
             </p>
             <p className="text-xs text-once-secondary mb-3">
-              是否愿意切换至人数最多的默认 10 分钟对话池？
+              要换到默认的 10 分钟对话池试试吗？
             </p>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setPoolDuration(10);
+                  setWaitSec(0);
                   setShowFallbackPrompt(false);
                 }}
                 className="px-3.5 py-2 rounded-xl bg-once-warn text-slate-950 font-semibold text-xs press"
@@ -182,10 +207,10 @@ function MatchQueueContent() {
 
       <button
         type="button"
-        onClick={handleCancelMatch}
+        disabled={cancelState === "busy"} onClick={handleCancelMatch}
         className="w-full py-3.5 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] text-once-primary text-sm font-medium press"
       >
-        取消匹配
+        {cancelState === "busy" ? "正在取消…" : cancelState === "failed" ? "重试退出队列" : "取消匹配"}
       </button>
     </div>
   );

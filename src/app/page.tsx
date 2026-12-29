@@ -27,20 +27,17 @@ export default function LandingPage() {
     <div className="flex-1 flex flex-col px-6 pb-6 pt-8 gap-7">
       {/* Hero */}
       <section className="flex flex-col items-center text-center">
-        <div className="relative w-32 h-32 mb-7 flex items-center justify-center animate-float">
-          <div className="absolute inset-0 rounded-full bg-gradient-to-tr from-once-accent/40 via-once-violet/30 to-once-cyan/40 blur-2xl" />
-          <div className="relative w-24 h-24 rounded-full bg-gradient-to-br from-white/25 via-white/5 to-white/0 border border-white/25 backdrop-blur-xl flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]">
-            <span className="font-semibold text-[13px] tracking-[0.3em] text-white/90 pl-[0.3em]">
-              ONCE
-            </span>
-          </div>
-        </div>
-
-        <h1 className="text-[34px] leading-[1.1] font-semibold tracking-tight text-gradient mb-3">
-          一期一会，说完即散
+        <svg className="once-mark" viewBox="0 0 108 88" aria-hidden="true">
+          <path fill="#9879ff" d="M41 5C1 5-5 45 16 54l-4 14 20-8C85 69 98 5 41 5Z" />
+          <path d="M24 33h2m6-6v12m6-18v24m6-19v14m6-11v8m6-4h2" stroke="#fff" strokeWidth="3" strokeLinecap="round"/>
+          <path fill="#e8e4ff" d="M76 34c32 0 39 27 23 37l3 12-16-7C41 83 37 34 76 34Z"/>
+          {[66, 77, 88].map(x => <circle key={x} cx={x} cy="56" r="3.5" fill="#6043bf" />)}
+        </svg>
+        <h1 className="text-[clamp(1.5rem,7.6vw,2rem)] leading-tight font-semibold tracking-tight text-gradient mb-3">
+          一晤，聊一会儿
         </h1>
         <p className="text-[15px] text-once-secondary max-w-[19rem] leading-relaxed">
-          无需注册的随机一对一匿名对话。倒计时归零，文字与语音全部销毁。
+          选好时长，随机遇见一个人。倒计时结束后，对话自动关闭。
         </p>
       </section>
 
@@ -119,7 +116,7 @@ export default function LandingPage() {
                   <span className="text-[11px] font-normal ml-0.5">分</span>
                 </span>
                 <span
-                  className={`text-[10px] tabular-nums ${
+                  className={`text-xs tabular-nums ${
                     active ? "text-once-cyan" : "text-once-muted"
                   }`}
                 >
@@ -136,7 +133,7 @@ export default function LandingPage() {
         <button
           type="button"
           onClick={handleStartMatch}
-          className="w-full py-4 rounded-2xl bg-gradient-to-r from-once-accent to-[#5E5CE6] text-white font-semibold text-[16px] shadow-[0_10px_30px_-8px_rgba(10,132,255,0.7)] hover:brightness-110 press"
+          className="w-full py-4 rounded-2xl bg-[#6951d9] text-white font-semibold text-[16px] shadow-[0_10px_30px_-8px_rgba(10,132,255,0.7)] hover:brightness-110 press"
         >
           开始匹配
         </button>

@@ -16,6 +16,8 @@ import {
   ReportCategory,
 } from "@/types/once";
 
+import { useVoiceDraft } from "./useVoiceDraft";
+
 function ChatRoomContent() {
   const router = useRouter();
   const params = useParams<{ roomId: string }>();
@@ -40,26 +42,34 @@ function ChatRoomContent() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState<string>("");
 
-  // 语音录制状态
-  const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [recordingSec, setRecordingSec] = useState<number>(0);
-  const [isUploadingVoice, setIsUploadingVoice] = useState<boolean>(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const [sending, setSending] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [reportError, setReportError] = useState("");
+  const [reporting, setReporting] = useState(false);
+  const [unread, setUnread] = useState(false);
+  const busy = useRef(false);
+  const following = useRef(true);
+  const syncId = useRef(0);
+  const polling = useRef(false);
+  const composer = useRef<HTMLTextAreaElement>(null);
 
   // 举报弹窗状态
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
   const [reportCategory, setReportCategory] =
     useState<ReportCategory>("harassment");
 
-  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const syncWithServer = useCallback(async () => {
+    const id = ++syncId.current;
+    polling.current = true;
     try {
       const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/sync`, {
-        cache: "no-store",
+        cache: "no-store", signal: AbortSignal.timeout(8000),
       });
       const data = await res.json();
+      if (id !== syncId.current) return;
+      setOffline(!data.ok);
       if (!data.ok) return;
 
       if (data.partnerAlias) {
@@ -84,21 +94,30 @@ function ChatRoomContent() {
 
       if (Array.isArray(data.messages)) {
         setMessages((prev) => {
-          if (data.messages.length !== prev.length) {
-            return data.messages;
-          }
-          return prev;
+          if (data.messages.length !== prev.length ||
+              data.messages.at(-1)?.id !== prev.at(-1)?.id) return data.messages;
+          // Refresh expiring audio URLs sparingly so playing audio is not reset on every poll.
+          const now = Date.now();
+          const refresh = prev.some((m, i) => m.voiceUrl &&
+            m.voiceUrl !== data.messages[i].voiceUrl &&
+            Number(new URL(m.voiceUrl, location.origin).searchParams.get("exp")) <= now);
+          return refresh ? data.messages : prev;
         });
       }
     } catch {
-      // 忽略瞬时网络波动
+      if (id === syncId.current) setOffline(true);
+    } finally {
+      if (id === syncId.current) polling.current = false;
     }
   }, [roomId, durationMinutes, router]);
 
   useEffect(() => {
     syncWithServer();
-    const syncTimer = setInterval(syncWithServer, 1200);
-    return () => clearInterval(syncTimer);
+    const syncTimer = setInterval(() => {
+      if (!polling.current) void syncWithServer();
+    }, 1200);
+    return () => { clearInterval(syncTimer); syncId.current++; };
+
   }, [syncWithServer]);
 
   useEffect(() => {
@@ -122,9 +141,18 @@ function ChatRoomContent() {
     return () => clearInterval(timer);
   }, [serverEndLocalTargetMs, roomId, durationMinutes, router]);
 
+  const voice = useVoiceDraft(roomId, syncWithServer);
+  const jumpToLatest = useCallback(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    following.current = true;
+    setUnread(false);
+  }, []);
+  const lastId = messages.at(-1)?.id;
   useEffect(() => {
-    listEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+    if (following.current) jumpToLatest();
+    else if (lastId) setUnread(true);
+  }, [lastId, jumpToLatest]);
 
   const formatTime = (totalSec: number) => {
     const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
@@ -136,9 +164,9 @@ function ChatRoomContent() {
     e.preventDefault();
     setSendError(null);
     const trimmed = inputText.trim();
-    if (!trimmed) return;
-
-    setInputText("");
+    if (!trimmed || busy.current || remainingSec <= 0) return;
+    busy.current = true;
+    setSending(true);
     try {
       const res = await fetch(
         `/api/rooms/${encodeURIComponent(roomId)}/messages`,
@@ -146,6 +174,7 @@ function ChatRoomContent() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ type: "text", text: trimmed }),
+          signal: AbortSignal.timeout(10000),
         }
       );
       const data = await res.json();
@@ -153,108 +182,14 @@ function ChatRoomContent() {
         setSendError(data.error || "发送失败");
         return;
       }
-      await syncWithServer();
+      setInputText(draft => draft === inputText ? "" : draft);
+      following.current = true;
+      void syncWithServer();
     } catch {
-      setSendError("网络异常，消息未发出");
-    }
-  };
-
-  const startVoiceRecording = async () => {
-    setSendError(null);
-    if (remainingSec <= 5) {
-      setSendError("剩余时间不足 5 秒，已锁定语音录制。");
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) audioChunksRef.current.push(e.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-      };
-      recorder.start();
-      mediaRecorderRef.current = recorder;
-      setIsRecording(true);
-      setRecordingSec(1);
-    } catch {
-      // 无麦克风设备时生成静音/模拟音频流用于本地开发验证
-      audioChunksRef.current = [];
-      setIsRecording(true);
-      setRecordingSec(1);
-    }
-  };
-
-  useEffect(() => {
-    if (!isRecording) return;
-    const recTimer = setInterval(() => {
-      setRecordingSec((prev) => (prev >= 60 ? 60 : prev + 1));
-    }, 1000);
-    return () => clearInterval(recTimer);
-  }, [isRecording]);
-
-  const cancelVoiceRecording = () => {
-    if (
-      mediaRecorderRef.current &&
-      mediaRecorderRef.current.state !== "inactive"
-    ) {
-      mediaRecorderRef.current.stop();
-    }
-    audioChunksRef.current = [];
-    setIsRecording(false);
-    setRecordingSec(0);
-  };
-
-  const finishAndSendVoice = async () => {
-    const dur = Math.max(1, recordingSec);
-    setIsRecording(false);
-    setRecordingSec(0);
-    setIsUploadingVoice(true);
-    setSendError(null);
-
-    try {
-      if (
-        mediaRecorderRef.current &&
-        mediaRecorderRef.current.state !== "inactive"
-      ) {
-        await new Promise<void>((resolve) => {
-          const rec = mediaRecorderRef.current!;
-          rec.addEventListener("stop", () => resolve(), { once: true });
-          rec.stop();
-        });
-      }
-
-      // 构建二进制音频 Blob（若在无麦克风机器测试，生成一个最小 WebM 占位二进制块以验证私有存储与签名流闭环）
-      const blob =
-        audioChunksRef.current.length > 0
-          ? new Blob(audioChunksRef.current, { type: "audio/webm" })
-          : new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00])], {
-              type: "audio/webm",
-            });
-
-      const formData = new FormData();
-      formData.append("audio", blob, "voice.webm");
-      formData.append("durationSec", String(dur));
-
-      const res = await fetch(
-        `/api/rooms/${encodeURIComponent(roomId)}/voice`,
-        {
-          method: "POST",
-          body: formData,
-        }
-      );
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setSendError(data.error || "语音上传失败");
-      } else {
-        await syncWithServer();
-      }
-    } catch {
-      setSendError("语音上传失败，请检查网络");
+      setSendError("未确认送达，已保留草稿。请检查对话后再决定是否重发。");
     } finally {
-      setIsUploadingVoice(false);
+      busy.current = false;
+      setSending(false);
     }
   };
 
@@ -268,13 +203,22 @@ function ChatRoomContent() {
   };
 
   const handleReportRoom = async () => {
-    await fetch(`/api/rooms/${encodeURIComponent(roomId)}/report`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ category: reportCategory }),
-    }).catch(() => {});
-    setShowReportModal(false);
-    router.replace(`/farewell?reason=reported&duration=${durationMinutes}`);
+    if (reporting) return;
+    setReportError("");
+    setReporting(true);
+    try {
+      const response = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ category: reportCategory }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok || !(await response.json()).ok) throw new Error("REPORT");
+      router.replace(`/farewell?reason=reported&duration=${durationMinutes}`);
+    } catch {
+      setReportError("未确认举报成功，请检查网络后重试。");
+      setReporting(false);
+    }
   };
 
   const timerColorClass =
@@ -290,15 +234,15 @@ function ChatRoomContent() {
       <div className="px-4 py-2.5 bg-once-canvas/90 border-b border-once-border flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span
-            className="w-2 h-2 rounded-full bg-once-calm"
-            title="实时同步中"
+            className={`w-2 h-2 rounded-full ${offline ? "bg-once-warn" : "bg-once-calm"}`}
+            aria-hidden
           />
           <div>
             <div className="text-xs font-medium text-once-primary font-mono">
               {partnerAlias}
             </div>
             <div className="text-[10px] text-once-muted">
-              配对已写入永久排除表
+              {offline ? "连接中断，正在重试" : "仅此一次的相遇"}
             </div>
           </div>
         </div>
@@ -341,39 +285,22 @@ function ChatRoomContent() {
         </div>
       </div>
 
-      {/* 本地开发阶段快速模拟倒计时状态条 */}
-      <div className="px-3 py-1.5 bg-once-elevated/50 border-b border-once-border flex items-center justify-between text-[11px] text-once-secondary">
-        <span>本地预览倒计时状态：</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setServerEndLocalTargetMs(Date.now() + 55 * 1000)}
-            className="px-2 py-0.5 rounded bg-once-surface border border-once-warn/40 text-once-warn font-mono"
-          >
-            预警 00:55
-          </button>
-          <button
-            type="button"
-            onClick={() => setServerEndLocalTargetMs(Date.now() + 12 * 1000)}
-            className="px-2 py-0.5 rounded bg-once-surface border border-once-critical/40 text-once-critical font-mono"
-          >
-            临别 00:12
-          </button>
-        </div>
-      </div>
-
       {remainingSec <= 60 && (
         <div className="px-4 py-2 bg-once-warn/15 border-b border-once-warn/30 text-xs text-once-warn flex items-center justify-between">
-          <span>⏳ 对话将在 {remainingSec} 秒后永久消散，珍惜最后几句话。</span>
+          <span>⏳ 对话还剩 {remainingSec} 秒。</span>
           <span className="font-mono text-[11px]">不可延时</span>
         </div>
       )}
 
       {/* 消息流区域 */}
-      <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[420px]">
+      <div ref={listRef} role="log" aria-label="聊天消息" onScroll={(e) => {
+        const el = e.currentTarget;
+        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
+        if (following.current) setUnread(false);
+      }} className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[min(54dvh,430px)]">
         <div className="text-center my-1">
           <span className="inline-block px-3 py-1 rounded-full bg-once-canvas border border-once-border text-[11px] text-once-muted">
-            🔒 文字与私有语音在倒计时归零时立即从磁盘与 MySQL 物理删除
+            对话结束后无法回看。请保护个人隐私。
           </span>
         </div>
 
@@ -390,8 +317,8 @@ function ChatRoomContent() {
                 <div
                   className={
                     isMe
-                      ? "px-3.5 py-2.5 rounded-2xl rounded-br-sm bg-once-accent/20 border border-once-accent/40 text-sm text-once-primary leading-relaxed break-words"
-                      : "px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-once-canvas border border-once-border text-sm text-once-primary leading-relaxed break-words"
+                      ? "px-3.5 py-2.5 rounded-2xl rounded-br-sm bg-once-accent/20 border border-once-accent/40 text-sm text-once-primary leading-relaxed break-words whitespace-pre-wrap max-w-full"
+                      : "px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-once-canvas border border-once-border text-sm text-once-primary leading-relaxed break-words whitespace-pre-wrap max-w-full"
                   }
                 >
                   {msg.text}
@@ -409,7 +336,7 @@ function ChatRoomContent() {
                       🎙️ 语音 ({msg.voiceDurationSec || 1}s)
                     </span>
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-once-surface text-once-accent">
-                      HMAC Signed
+                      仅限本房间
                     </span>
                   </div>
                   {msg.voiceUrl && (
@@ -428,70 +355,58 @@ function ChatRoomContent() {
             </div>
           );
         })}
-        <div ref={listEndRef} />
-      </div>
-
-      {/* 底部输入栏 */}
-      <div className="p-3 bg-once-surface border-t border-once-border">
-        {sendError && (
-          <div className="mb-2 text-xs text-once-critical px-2">{sendError}</div>
-        )}
-
-        {isRecording && (
-          <div className="mb-2 px-3 py-2 rounded-xl bg-once-elevated border border-once-accent/40 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-once-critical animate-ping" />
-              <span className="text-xs text-once-primary">正在录音…</span>
-              <span className="tabular-timer text-xs text-once-accent font-mono">
-                0:{String(recordingSec).padStart(2, "0")} / 0:60
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={cancelVoiceRecording}
-                className="px-2.5 py-1 rounded-lg bg-once-surface text-once-secondary text-xs hover:text-once-primary"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={isUploadingVoice}
-                onClick={finishAndSendVoice}
-                className="px-2.5 py-1 rounded-lg bg-once-accent text-white font-semibold text-xs"
-              >
-                {isUploadingVoice ? "加密上传中…" : "发送语音"}
-              </button>
-            </div>
+        {!messages.length && (
+          <div className="pt-6 flex flex-col items-center gap-2">
+            <p className="text-xs text-once-muted mb-1">选一句开场白，编辑后再发送</p>
+            {["今天有什么小事让你开心？", "如果明天放假，你会去哪儿？", "最近在单曲循环哪首歌？"].map(text =>
+              <button type="button" key={text} disabled={!!inputText || sending}
+                className="rounded-xl px-3 py-2 border border-once-border text-sm text-once-secondary disabled:opacity-40"
+                onClick={() => { setInputText(text); composer.current?.focus(); }}>{text}</button>
+            )}
           </div>
         )}
+      </div>
 
+      <div className="p-3 bg-once-surface border-t border-once-border">
+        {unread && <button type="button" onClick={jumpToLatest}
+          className="block mx-auto text-xs mb-2 text-once-accent">有新消息 ↓ 跳到最新</button>}
+        {(sendError || voice.error) && (
+          <div role="alert" className="mb-2 text-xs text-once-critical px-2">{sendError || voice.error}</div>
+        )}
+        {voice.phase !== "idle" && (
+          <div className="mb-2 p-2 rounded-xl bg-once-elevated flex items-center gap-2 text-xs">
+            <span role="status" className="flex-1">
+              {voice.phase === "permission" ? "等待麦克风授权" :
+                voice.phase === "sending" ? "正在发送…" :
+                voice.phase === "ready" ? `已录好 ${voice.seconds} 秒` : `录音中 · ${voice.seconds} / 60 秒`}
+            </span>
+            <button type="button" className="p-2" disabled={voice.phase === "sending"} onClick={voice.cancel}>取消</button>
+            {voice.phase === "recording" && <button type="button" className="p-2 text-once-accent" onClick={voice.stop}>停止录音</button>}
+            {voice.phase === "ready" && <button type="button" className="p-2 text-once-accent" disabled={sending} onClick={voice.send}>发送语音</button>}
+          </div>
+        )}
         <form onSubmit={handleSendText} className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={isUploadingVoice}
-            onClick={() =>
-              isRecording ? cancelVoiceRecording() : startVoiceRecording()
-            }
-            className="p-2.5 rounded-xl bg-once-elevated border border-once-border text-once-secondary hover:text-once-accent transition-colors text-xs font-mono shrink-0"
-          >
-            🎙️ 语音
+          <button type="button" disabled={voice.phase !== "idle" || remainingSec <= 5}
+            onClick={() => { setSendError(null); void voice.start(); }}
+            className="p-2.5 rounded-xl bg-once-elevated border border-once-border text-once-secondary disabled:opacity-40 text-xs shrink-0">
+            语音
           </button>
-          <input
-            type="text"
-            maxLength={500}
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            placeholder="输入消息（支持双开窗口实时文字+语音）…"
-            className="flex-1 bg-once-canvas border border-once-border rounded-xl px-3.5 py-2.5 text-sm text-once-primary placeholder:text-once-muted focus:outline-none focus:border-once-accent"
+          <textarea ref={composer} rows={2} maxLength={500} value={inputText}
+            onChange={(e) => { setInputText(e.target.value); setSendError(null); }}
+            onKeyDown={e => {
+              if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              e.preventDefault();
+              if (!e.repeat) e.currentTarget.form?.requestSubmit();
+            }}
+            aria-label="输入消息" placeholder="说点什么…"
+            className="min-w-0 flex-1 resize-none bg-once-canvas border border-once-border rounded-xl px-3 py-2 text-base sm:text-sm text-once-primary placeholder:text-once-muted focus:outline-none focus:border-once-accent"
           />
-          <button
-            type="submit"
-            className="px-4 py-2.5 rounded-xl bg-once-accent hover:bg-once-accentHover text-white font-semibold text-xs transition-colors shrink-0"
-          >
-            发送
+          <button type="submit" disabled={!inputText.trim() || sending || remainingSec <= 0 || voice.phase === "sending"}
+            className="px-4 py-2.5 rounded-xl bg-once-accent hover:bg-once-accentHover disabled:opacity-40 text-white font-semibold text-xs transition-colors shrink-0">
+            {sending ? "发送中" : "发送"}
           </button>
         </form>
+        {inputText.length > 400 && <div className="pt-1 text-right text-xs text-once-muted">{inputText.length} / 500</div>}
       </div>
 
       {/* 举报弹窗 */}
@@ -511,9 +426,7 @@ function ChatRoomContent() {
               </button>
             </div>
             <p className="text-xs text-once-secondary leading-relaxed">
-              提交后将立即关闭房间、永久屏蔽对方，并将本房间聊天与私有语音文件标记为{" "}
-              <code className="font-mono text-once-warn">under_review</code>{" "}
-              加密冻结至安全审核隔离区（双方立即不可访问，最多保留 14 天后物理销毁）。
+              举报成功后双方无法继续对话。相关消息和语音将保留供审核，最长 14 天。
             </p>
             <div className="space-y-2 text-xs">
               {[
@@ -539,6 +452,7 @@ function ChatRoomContent() {
                 </label>
               ))}
             </div>
+            {reportError && <p role="alert" className="text-xs text-once-critical">{reportError}</p>}
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
@@ -549,10 +463,10 @@ function ChatRoomContent() {
               </button>
               <button
                 type="button"
-                onClick={handleReportRoom}
+                disabled={reporting} onClick={handleReportRoom}
                 className="flex-1 py-2.5 rounded-xl bg-once-critical text-slate-950 font-semibold text-xs"
               >
-                确认举报并离开
+                {reporting ? "举报提交中…" : "确认举报并离开"}
               </button>
             </div>
           </div>
@@ -563,6 +477,7 @@ function ChatRoomContent() {
 }
 
 export default function ChatRoomPage() {
+  const params = useParams<{ roomId: string }>();
   return (
     <Suspense
       fallback={
@@ -571,7 +486,7 @@ export default function ChatRoomPage() {
         </div>
       }
     >
-      <ChatRoomContent />
+      <ChatRoomContent key={String(params.roomId)} />
     </Suspense>
   );
 }
